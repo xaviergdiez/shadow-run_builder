@@ -8,6 +8,7 @@ import {
   getUser,
   saveUser,
 } from "../../lib/auth.js";
+import { sharedUser, hubSignIn } from "../../lib/mythwired.js";
 import { redis, NS } from "../../lib/storage.js";
 
 const GOOGLE_AUTH = "https://accounts.google.com/o/oauth2/v2/auth";
@@ -25,6 +26,10 @@ export default async function handler(req, res) {
   const { action } = req.query;
 
   if (action === "google") {
+    // On mythwired.com everyone signs in at one door. Elsewhere this app has its own.
+    if (sharedUser(req)) return res.redirect(302, "/");
+    const hub = hubSignIn(req);
+    if (hub) return res.redirect(302, hub);
     const state = randomToken();
     setCookie(res, "gstate", state, 600);
     const url = new URL(GOOGLE_AUTH);
@@ -88,6 +93,13 @@ export default async function handler(req, res) {
   if (action === "me") {
     const uid = await getSession(req);
     if (!uid) return res.status(401).json({ error: "unauthenticated" });
+    // Someone who signed in at mythwired.com never passed through the callback here, so
+    // their record and free credit are made the first time the app sees them.
+    const shared = sharedUser(req);
+    if (shared && !(await getUser(uid))) {
+      await saveUser(uid, { email: shared.email, name: shared.name, chars: [] });
+      await redis.set(`${NS}credits:${uid}`, 1, { nx: true });
+    }
     const [user, credits] = await Promise.all([getUser(uid), redis.get(`${NS}credits:${uid}`)]);
     return res.status(200).json({ uid, email: user?.email, name: user?.name, credits: Number(credits) || 0 });
   }
